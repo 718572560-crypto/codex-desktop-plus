@@ -79,6 +79,7 @@ jobs:
 
   publish:
     needs: [windows, macos]
+    if: ${{ always() && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -89,7 +90,10 @@ jobs:
           merge-multiple: true
       - name: Generate checksums
         working-directory: release-assets
-        run: sha256sum Codex-Zh-Launcher-Windows-x64.exe Codex-Zh-Launcher-Windows-x64-Setup.exe Codex-Zh-Launcher-macOS-arm64.zip Codex-Zh-Launcher-macOS-arm64.dmg Codex-Zh-Launcher-macOS-x64.zip Codex-Zh-Launcher-macOS-x64.dmg > SHA256SUMS.txt
+        run: |
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+          grep -q 'Codex-Zh-Launcher-Windows-x64.exe' SHA256SUMS.txt
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
