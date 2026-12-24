@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using Microsoft.Win32;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Xml.Linq;
@@ -19,15 +20,91 @@ namespace CodexZhLauncher
 
         public static async Task<CodexInstall> DetectAsync()
         {
+            var started = Stopwatch.StartNew();
             var custom = LoadPortableInstall();
-            if (custom != null) return custom;
+            if (custom != null)
+            {
+                AppLog.Write("detect.complete source=saved-portable elapsed_ms=" + started.ElapsedMilliseconds);
+                return custom;
+            }
 
-            var store = await DetectStorePackageAsync();
-            if (store != null) return store;
+            var store = DetectRegisteredStorePackage();
+            if (store != null)
+            {
+                AppLog.Write("detect.complete source=package-registry elapsed_ms=" + started.ElapsedMilliseconds + " version=" + store.Version);
+                return store;
+            }
 
-            return DetectCommonPortableInstall();
+            store = await DetectStorePackageAsync();
+            if (store != null)
+            {
+                AppLog.Write("detect.complete source=appx elapsed_ms=" + started.ElapsedMilliseconds + " version=" + store.Version);
+                return store;
+            }
+
+            var portable = DetectCommonPortableInstall();
+            AppLog.Write("detect.complete source=" + (portable == null ? "not-found" : "portable") + " elapsed_ms=" + started.ElapsedMilliseconds);
+            return portable;
         }
 
+        private static CodexInstall DetectRegisteredStorePackage()
+        {
+            const string familySuffix = "_2p2nqsd0c76g0";
+            const string packagesKey = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+            try
+            {
+                using (var root = Registry.CurrentUser.OpenSubKey(packagesKey, false))
+                {
+                    if (root == null) return null;
+                    var candidates = root.GetSubKeyNames()
+                        .Where(name => name.StartsWith(PackageName + "_", StringComparison.OrdinalIgnoreCase) &&
+                            name.EndsWith(familySuffix, StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(ReadPackageVersion)
+                        .ToArray();
+                    foreach (var name in candidates)
+                    {
+                        using (var package = root.OpenSubKey(name, false))
+                        {
+                            if (package == null) continue;
+                            var installLocation = package.GetValue("PackageRootFolder") as string;
+                            var packageId = package.GetValue("PackageID") as string;
+                            if (String.IsNullOrWhiteSpace(installLocation) ||
+                                String.IsNullOrWhiteSpace(packageId) ||
+                                !packageId.EndsWith(familySuffix, StringComparison.OrdinalIgnoreCase) ||
+                                !File.Exists(Path.Combine(installLocation, "AppxManifest.xml"))) continue;
+                            return BuildStoreInstall(installLocation, ReadPackageVersion(name).ToString(), "OpenAI.Codex" + familySuffix);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("detect.registry.failed " + ex.GetType().Name + ": " + ex.Message);
+            }
+            return null;
+        }
+
+        private static Version ReadPackageVersion(string packageFullName)
+        {
+            var parts = packageFullName.Split('_');
+            Version version;
+            return parts.Length > 1 && Version.TryParse(parts[1], out version) ? version : new Version(0, 0);
+        }
+
+        private static CodexInstall BuildStoreInstall(string installLocation, string version, string familyName)
+        {
+            var applicationId = ReadApplicationId(Path.Combine(installLocation, "AppxManifest.xml"));
+            if (String.IsNullOrWhiteSpace(applicationId)) applicationId = "App";
+            return new CodexInstall
+            {
+                Kind = "Microsoft Store",
+                DisplayName = "Codex Desktop（Microsoft Store）",
+                Version = version ?? "-",
+                InstallLocation = installLocation,
+                ExecutablePath = FindPackagedExecutable(installLocation),
+                AppUserModelId = familyName + "!" + applicationId
+            };
+        }
         public static CodexInstall UsePortableExecutable(string executablePath)
         {
             if (String.IsNullOrWhiteSpace(executablePath))
@@ -77,20 +154,7 @@ namespace CodexZhLauncher
             var installLocation = GetString(values, "InstallLocation");
             var familyName = GetString(values, "PackageFamilyName");
             if (String.IsNullOrWhiteSpace(installLocation) || String.IsNullOrWhiteSpace(familyName)) return null;
-
-            var applicationId = ReadApplicationId(Path.Combine(installLocation, "AppxManifest.xml"));
-            if (String.IsNullOrWhiteSpace(applicationId)) applicationId = "App";
-
-            var executable = FindPackagedExecutable(installLocation);
-            return new CodexInstall
-            {
-                Kind = "Microsoft Store",
-                DisplayName = "Codex Desktop（Microsoft Store）",
-                Version = GetString(values, "Version") ?? "-",
-                InstallLocation = installLocation,
-                ExecutablePath = executable,
-                AppUserModelId = familyName + "!" + applicationId
-            };
+            return BuildStoreInstall(installLocation, GetString(values, "Version"), familyName);
         }
 
         private static CodexInstall LoadPortableInstall()

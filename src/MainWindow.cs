@@ -440,11 +440,14 @@ namespace CodexZhLauncher
         private async Task DetectInstallAsync()
         {
             if (busy) return;
+            var detectionTimer = Stopwatch.StartNew();
+            AppLog.Write("detect.ui.begin");
             var failed = false;
             SetBusy(true, "正在检测 Codex", "读取本机安装状态");
             try
             {
                 currentInstall = await CodexDiscovery.DetectAsync();
+                AppLog.Write("detect.ui.complete elapsed_ms=" + detectionTimer.ElapsedMilliseconds + " found=" + (currentInstall != null));
                 missingPollCount = 0;
                 if (currentInstall != null)
                 {
@@ -461,7 +464,7 @@ namespace CodexZhLauncher
                 currentInstall = null;
                 SetStatus("检测失败", ex.Message, Danger);
                 AppendLog("检测失败：" + ex.Message, Danger);
-                AppLog.Write("detect.failed " + ex);
+                AppLog.Write("detect.ui.failed elapsed_ms=" + detectionTimer.ElapsedMilliseconds + " " + ex);
             }
             finally
             {
@@ -726,7 +729,9 @@ namespace CodexZhLauncher
         {
             try
             {
+                var timer = Stopwatch.StartNew();
                 var result = await UpdateChecker.CheckAsync(AppInfo.Version);
+                AppLog.Write("update.check.elapsed_ms=" + timer.ElapsedMilliseconds);
                 AppLog.Write("update.check " + result.Message);
                 if (!result.UpdateAvailable || updatePromptShown || !IsVisible) return;
                 updatePromptShown = true;

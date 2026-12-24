@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -17,6 +18,7 @@ namespace CodexZhLauncher
             if (install == null || !install.IsValid)
                 throw new InvalidOperationException("未检测到可用的 Codex Desktop。 ");
 
+            var launchTimer = Stopwatch.StartNew();
             var running = CodexDiscovery.CountRunningCodexProcesses(install);
             if (running > 0)
                 throw new InvalidOperationException("Codex Desktop 仍在运行（检测到 " + running + " 个相关进程）。请从托盘完全退出后重试。");
@@ -105,6 +107,7 @@ namespace CodexZhLauncher
             else
                 report.Message = "中文界面设置未生效，原生菜单仍有未翻译项；详情请查看运行日志。";
 
+            AppLog.Write("launch.timing total_ms=" + launchTimer.ElapsedMilliseconds);
             AppLog.Write("launch.complete message=" + report.Message +
                 " locale=" + report.LocaleApplied + " menu=" + report.MenuApplied);
             return report;
@@ -112,7 +115,9 @@ namespace CodexZhLauncher
 
         private static async Task<string> ApplyLocaleAsync(int port, string locale)
         {
-            var target = await WaitForRendererTargetAsync(port, TimeSpan.FromSeconds(25));
+            var timer = Stopwatch.StartNew();
+            var target = await WaitForRendererTargetAsync(port, TimeSpan.FromSeconds(20));
+            AppLog.Write("locale.renderer.ready elapsed_ms=" + timer.ElapsedMilliseconds + " type=" + target.Type);
             AppLog.Write("renderer.target type=" + target.Type + " title=" + target.Title);
             if (locale.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
             {
@@ -125,7 +130,7 @@ namespace CodexZhLauncher
                     bootstrap + ";\n" + I18nBootstrapWaitScript,
                     true);
                 if (!HasStatus(bootstrapResult, "ok"))
-                    throw new InvalidOperationException("Codex 官方中文资源引导未完成：" + bootstrapResult);
+                    AppLog.Write("locale.bootstrap.partial " + bootstrapResult);
 
                 var setting = await DevToolsClient.EvaluateAsync(
                     target.WebSocketDebuggerUrl,
@@ -146,7 +151,8 @@ namespace CodexZhLauncher
             object status;
             var result = new Dictionary<string, object>
             {
-                { "status", settingObject != null && settingObject.TryGetValue("status", out status) ? status : "partial" },
+                { "status", settingObject != null && settingObject.TryGetValue("status", out status) &&
+                    String.Equals(Convert.ToString(status), "ok", StringComparison.OrdinalIgnoreCase) && HasStatus(bootstrap, "ok") ? "ok" : "partial" },
                 { "bootstrap", ParseObject(bootstrap) ?? (object)bootstrap },
                 { "newDocument", identifier ?? "unknown" },
                 { "setting", settingObject ?? (object)setting }
@@ -178,8 +184,10 @@ namespace CodexZhLauncher
 
         private static async Task<string> VerifyLocaleAsync(int port, string locale)
         {
-            await Task.Delay(900);
+            var timer = Stopwatch.StartNew();
+            await Task.Delay(600);
             var target = await WaitForRendererTargetAsync(port, TimeSpan.FromSeconds(12));
+            AppLog.Write("locale.verify.target elapsed_ms=" + timer.ElapsedMilliseconds + " type=" + target.Type);
             var encodedLocale = Serializer.Serialize(locale);
             var script = @"(function () {
   var requested = " + encodedLocale + @";
@@ -301,7 +309,9 @@ namespace CodexZhLauncher
 
         private static async Task<string> ApplyMenuAsync(int port, string codexVersion)
         {
-            var target = await DevToolsClient.WaitForTargetAsync(port, "node", TimeSpan.FromSeconds(20));
+            var timer = Stopwatch.StartNew();
+            var target = await DevToolsClient.WaitForTargetAsync(port, "node", TimeSpan.FromSeconds(12));
+            AppLog.Write("menu.target.ready elapsed_ms=" + timer.ElapsedMilliseconds + " type=" + target.Type);
             AppLog.Write("main.target type=" + target.Type + " title=" + target.Title);
             return await DevToolsClient.EvaluateAsync(
                 target.WebSocketDebuggerUrl,
